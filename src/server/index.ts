@@ -109,7 +109,7 @@ function rangeOf(value: string, size: number): FileRange {
 export const activate: ActivateBackend = async (context: ModuleBackendContext) => {
   const allowed = new Set(['maxBytes', 'maxConcurrent', 'maxPending', 'maxActiveMessages', 'maxCandidateChars', 'maxReferences']);
   for (const key of Object.keys(context.config)) if (!allowed.has(key)) throw new Error(`Unknown file configuration: ${key}`);
-  const maxBytes = integer(context.config, 'maxBytes', 100 * 1024 * 1024, 1024 * 1024 * 1024);
+  const maxBytes = integer(context.config, 'maxBytes', 100 * 1024 * 1024, 2 * 1024 * 1024 * 1024);
   const maxConcurrent = integer(context.config, 'maxConcurrent', 4, 128);
   const maxPending = integer(context.config, 'maxPending', 64, 4096);
   const maxActiveMessages = integer(context.config, 'maxActiveMessages', 32, 1024);

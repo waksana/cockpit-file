@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { promises as filesystem } from 'node:fs';
-import { chmod, mkdir, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, readdir, rename, rm, stat, symlink, truncate, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { Readable } from 'node:stream';
@@ -140,6 +140,18 @@ test('zero-byte configured storage accepts only empty originals and defaults are
   const { storage } = await fixture(t, { maxBytes: 0 });
   assert.equal((await storage.upload('empty', bytes(''), 'file')).size, 0);
   await assert.rejects(storage.upload('one', bytes('x'), 'file'), code('LIMIT_EXCEEDED'));
+});
+
+test('2 GiB storage limits preserve safe integer sizes and reject oversized sparse sources before copying', async t => {
+  const { parent, root, storage } = await fixture(t, { maxBytes: 2147483648 });
+  assert.equal(storage.maxBytes, 2147483648);
+  const source = join(parent, 'oversized.bin');
+  await writeFile(source, '');
+  await truncate(source, 2147483649);
+  await assert.rejects(storage.capture('oversized', './oversized.bin', source), code('LIMIT_EXCEEDED'));
+  assert.deepEqual(await readdir(join(root, 'staging')), []);
+  const saved = await storage.upload('small', bytes('ok'), 'small.bin');
+  assert.equal(saved.size, 2);
 });
 
 test('capture follows permitted source symlinks outside the data root; first success remains immutable', async t => {

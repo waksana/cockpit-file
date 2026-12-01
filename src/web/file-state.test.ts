@@ -93,6 +93,22 @@ function uploadHarness(extra: Partial<ConstructorParameters<typeof UploadStore>[
   return { store, calls, errors };
 }
 
+test('2 GiB browser upload limit accepts the exact boundary and rejects one byte above without buffering', async () => {
+  const { store, calls } = uploadHarness({ maxBytes: 2147483648 });
+  const draft = new Draft('large-limit');
+  const exact = new File([], 'exact.bin');
+  const oversized = new File([], 'oversized.bin');
+  Object.defineProperty(exact, 'size', { value: 2147483648 });
+  Object.defineProperty(oversized, 'size', { value: 2147483649 });
+  store.receive([exact, oversized], composer(draft));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]!.init!.body, exact);
+  assert.equal(store.snapshot(draft).items.find(item => item.name === 'oversized.bin')?.status, 'failed');
+  calls[0]!.response.resolve(uploaded('exact'));
+  await settle();
+  store.dispose();
+});
+
 test('ordered uploads hold the captured draft guard across unmount and session switching', async () => {
   const { store, calls } = uploadHarness();
   const a = new Draft('session-a');

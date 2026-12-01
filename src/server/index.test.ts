@@ -5,7 +5,7 @@ import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test, type TestContext } from 'node:test';
-import type { ModuleRequest, ModuleResponse, NativeObservation } from '@cockpit/module-api';
+import type { ModuleBackend, ModuleRequest, ModuleResponse, NativeObservation } from '@cockpit/module-api';
 import { activate } from './index.ts';
 import { encodeMessageReference } from '../shared/files.ts';
 
@@ -15,20 +15,22 @@ async function fixture(t: TestContext, config: Record<string, unknown> = {}) {
   await mkdir(cwd);
   const controller = new AbortController();
   const errors: unknown[] = [];
-  const module = await activate({
+  let module: ModuleBackend | undefined;
+  t.after(async () => {
+    await module?.dispose?.();
+    controller.abort();
+    await rm(root, { recursive: true, force: true });
+  });
+  module = await activate({
     apiVersion: 1, moduleId: 'cockpit-file', dataRoot: join(root, 'data'),
     serviceReadyVersion: 1, host: { call() { assert.fail('File does not call host intents'); } },
     apiBase: '/_modules/cockpit-file/fixed-digest/api', config, signal: controller.signal,
     report: error => { errors.push(error); },
     invalidate() {}, publish() { assert.fail('File does not publish module events'); },
   });
-  t.after(async () => {
-    await module.dispose?.();
-    controller.abort();
-    await rm(root, { recursive: true, force: true });
-  });
+  const activeModule = module;
   const request = (method: string, path: string, patch: Partial<ModuleRequest> = {}) => {
-    const route = module.routes.find(route => route.method === method && route.path === path);
+    const route = activeModule.routes.find(route => route.method === method && route.path === path);
     assert.ok(route, `${method} ${path}`);
     return Promise.resolve(route.handler({ params: {}, query: {}, headers: {}, body: undefined, signal: controller.signal, ...patch }));
   };
@@ -41,7 +43,7 @@ async function fixture(t: TestContext, config: Record<string, unknown> = {}) {
         ...(type === 'assistant.message_start' || type === 'assistant.message_delta' ? { ephemeral: true } : {}),
         data: { messageId, ...data } },
     };
-    return module.events?.handle(observation);
+    return activeModule.events?.handle(observation);
   };
   const ref = (messageId: string, reference: string) =>
     encodeMessageReference({ sessionId: 'synthetic-session', messageId }, reference);
@@ -58,6 +60,24 @@ async function fixture(t: TestContext, config: Record<string, unknown> = {}) {
   };
   return { root, cwd, module, request, event, ref, messageHead, ready, errors };
 }
+
+test('maxBytes accepts 2 GiB and exposes the exact upload and browser limits without changing defaults', async t => {
+  const defaults = await fixture(t);
+  assert.equal(defaults.module.publicConfig?.maxBytes, 104857600);
+  const f = await fixture(t, { maxBytes: 2147483648 });
+  assert.equal(f.module.publicConfig?.maxBytes, 2147483648);
+  assert.equal(f.module.routes.find(route => route.path === '/upload')?.bodyLimit, 2147483648);
+  const uploaded = await f.request('POST', '/upload', {
+    query: { name: 'synthetic.txt', operationId: 'large-limit' }, body: Readable.from([Buffer.from('ok')]),
+  });
+  assert.equal((uploaded.body as { size: number }).size, 2);
+});
+
+test('maxBytes rejects values above 2 GiB and non-positive or non-integer values', async t => {
+  for (const maxBytes of [2147483649, 0, -1, 1.5, Number.MAX_SAFE_INTEGER, Infinity, '2147483648']) {
+    await assert.rejects(fixture(t, { maxBytes }), /maxBytes must be an integer between 1 and 2147483648/);
+  }
+});
 
 test('module upload returns the native attachment and supports HEAD, exact downloads and ranges', async t => {
   const f = await fixture(t);
